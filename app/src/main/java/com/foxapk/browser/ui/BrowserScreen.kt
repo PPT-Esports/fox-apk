@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Message
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Devices
@@ -53,6 +57,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.foxapk.browser.model.BrowserProfile
 import com.foxapk.browser.storage.ProfileStore
 import com.foxapk.browser.ua.UserAgentManager
@@ -78,6 +84,7 @@ fun BrowserScreen() {
     var currentUrl by remember(activeProfile.id) { mutableStateOf(activeProfile.homeUrl) }
     var progress by remember { mutableIntStateOf(100) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var popupWebView by remember { mutableStateOf<WebView?>(null) }
 
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim()
@@ -100,8 +107,8 @@ fun BrowserScreen() {
         store.saveProfiles(profiles)
         webViewRef?.let { wv ->
             wv.settings.userAgentString = newUa
-            wv.settings.useWideViewPort = isDesktop
-            wv.settings.loadWithOverviewMode = isDesktop
+            wv.settings.useWideViewPort = true
+            wv.settings.loadWithOverviewMode = true
             if (reload) wv.reload()
         }
     }
@@ -116,8 +123,8 @@ fun BrowserScreen() {
         currentUrl = target.homeUrl
         webViewRef?.let { wv ->
             wv.settings.userAgentString = target.userAgent
-            wv.settings.useWideViewPort = target.isDesktopMode
-            wv.settings.loadWithOverviewMode = target.isDesktopMode
+            wv.settings.useWideViewPort = true
+            wv.settings.loadWithOverviewMode = true
             wv.loadUrl(target.homeUrl)
         }
     }
@@ -240,11 +247,17 @@ fun BrowserScreen() {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .navigationBarsPadding()
+                .imePadding()
         ) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         settings.javaScriptEnabled = true
@@ -257,8 +270,8 @@ fun BrowserScreen() {
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.allowContentAccess = true
                         settings.userAgentString = activeProfile.userAgent
-                        settings.useWideViewPort = activeProfile.isDesktopMode
-                        settings.loadWithOverviewMode = activeProfile.isDesktopMode
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
 
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
@@ -295,24 +308,40 @@ fun BrowserScreen() {
                                 resultMsg: Message?
                             ): Boolean {
                                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                                val tempWebView = WebView(ctx).apply {
+                                val newWebView = WebView(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    CookieManager.getInstance().setAcceptCookie(true)
+                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.databaseEnabled = true
+                                    settings.javaScriptCanOpenWindowsAutomatically = true
+                                    settings.loadsImagesAutomatically = true
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    settings.userAgentString = activeProfile.userAgent
+                                    settings.useWideViewPort = true
+                                    settings.loadWithOverviewMode = true
                                     webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(
                                             v: WebView?,
                                             req: WebResourceRequest?
                                         ): Boolean {
-                                            val target = req?.url?.toString()
-                                            if (!target.isNullOrBlank() &&
-                                                (target.startsWith("http://") || target.startsWith("https://"))
-                                            ) {
-                                                view?.loadUrl(target)
-                                            }
-                                            destroy()
-                                            return true
+                                            val scheme = req?.url?.scheme?.lowercase().orEmpty()
+                                            return scheme != "http" && scheme != "https"
+                                        }
+                                    }
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onCloseWindow(window: WebView?) {
+                                            popupWebView?.destroy()
+                                            popupWebView = null
                                         }
                                     }
                                 }
-                                transport.webView = tempWebView
+                                popupWebView = newWebView
+                                transport.webView = newWebView
                                 resultMsg.sendToTarget()
                                 return true
                             }
@@ -323,6 +352,54 @@ fun BrowserScreen() {
                     }
                 }
             )
+        }
+    }
+
+    popupWebView?.let { activePopup ->
+        Dialog(
+            onDismissRequest = {
+                activePopup.destroy()
+                popupWebView = null
+            },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Scaffold(
+                topBar = {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Auth / Popup",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
+                        IconButton(
+                            onClick = {
+                                activePopup.destroy()
+                                popupWebView = null
+                            }
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close Popup")
+                        }
+                    }
+                }
+            ) { dialogPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(dialogPadding)
+                        .imePadding()
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { activePopup }
+                    )
+                }
+            }
         }
     }
 
