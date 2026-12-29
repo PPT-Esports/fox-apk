@@ -1,12 +1,18 @@
 package com.foxapk.browser.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
+import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Refresh
@@ -195,6 +202,22 @@ fun BrowserScreen() {
                     }
                     IconButton(
                         onClick = {
+                            val cookieManager = CookieManager.getInstance()
+                            cookieManager.flush()
+                            val cookies = cookieManager.getCookie(currentUrl).orEmpty()
+                            if (cookies.isNotBlank()) {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Cookies", cookies))
+                                Toast.makeText(context, "Cookies copied!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "No cookies found for this URL", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy Cookies")
+                    }
+                    IconButton(
+                        onClick = {
                             store.clearProfileCookies(activeProfile.id)
                             webViewRef?.clearCache(true)
                             webViewRef?.reload()
@@ -226,6 +249,13 @@ fun BrowserScreen() {
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.setSupportMultipleWindows(true)
+                        settings.loadsImagesAutomatically = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.allowContentAccess = true
                         settings.userAgentString = activeProfile.userAgent
                         settings.useWideViewPort = activeProfile.isDesktopMode
                         settings.loadWithOverviewMode = activeProfile.isDesktopMode
@@ -234,7 +264,10 @@ fun BrowserScreen() {
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
                                 request: WebResourceRequest?
-                            ): Boolean = false
+                            ): Boolean {
+                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                return scheme != "http" && scheme != "https"
+                            }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 if (!url.isNullOrBlank()) {
@@ -253,6 +286,35 @@ fun BrowserScreen() {
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 progress = newProgress
+                            }
+
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?
+                            ): Boolean {
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                val tempWebView = WebView(ctx).apply {
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            v: WebView?,
+                                            req: WebResourceRequest?
+                                        ): Boolean {
+                                            val target = req?.url?.toString()
+                                            if (!target.isNullOrBlank() &&
+                                                (target.startsWith("http://") || target.startsWith("https://"))
+                                            ) {
+                                                view?.loadUrl(target)
+                                            }
+                                            destroy()
+                                            return true
+                                        }
+                                    }
+                                }
+                                transport.webView = tempWebView
+                                resultMsg.sendToTarget()
+                                return true
                             }
                         }
 
